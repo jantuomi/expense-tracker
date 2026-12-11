@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Minimal personal expense tracker. Python 3 stdlib only."""
 
+import json
 import os
 import random
 import re
 import sqlite3
 import string
+from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -150,7 +152,8 @@ def html(title, body, group_id=None):
     if group_id:
         nav = f'<div class="nav"><div class="nav-title"><h1>{title}</h1><small class="group-id">{group_id}</small></div><div class="links"><a href="/{group_id}">Expenses</a> <a href="/{group_id}/settings">Settings</a></div></div>'
     page_title = f"{title} - {group_id}" if group_id else title
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="view-transition" content="same-origin"><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" sizes="256x256" href="/favicon.png"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#fafafa"><title>{page_title}</title><style>{CSS}</style></head><body>{nav}{body}</body></html>"""
+    manifest_url = f"/{group_id}/manifest.webmanifest" if group_id else "/manifest.webmanifest"
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="view-transition" content="same-origin"><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" sizes="256x256" href="/favicon.png"><link rel="manifest" href="{manifest_url}"><meta name="theme-color" content="#fafafa"><title>{page_title}</title><style>{CSS}</style></head><body>{nav}{body}</body></html>"""
 
 
 def escape(s):
@@ -186,6 +189,10 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/([a-z0-9]+)$", path)
         if m:
             return self.landing(m.group(1), qs)
+
+        m = re.fullmatch(r"/([a-z0-9]+)/manifest\.webmanifest", path)
+        if m:
+            return self.group_manifest(m.group(1))
 
         m = re.match(r"^/([a-z0-9]+)/settings$", path)
         if m:
@@ -230,6 +237,23 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError:
             self.send_response(404)
             self.end_headers()
+
+    def group_manifest(self, gid):
+        with closing(get_db()) as conn:
+            exists = conn.execute("SELECT 1 FROM groups WHERE id=?", (gid,)).fetchone()
+        if not exists:
+            return self.send_error(404)
+
+        fpath = os.path.join(os.path.dirname(__file__), "manifest.webmanifest")
+        with open(fpath, encoding="utf-8") as f:
+            manifest = json.load(f)
+        # Stable identity and launch URL, independent of the page or query used to install.
+        manifest.update(id=f"/{gid}", start_url=f"/{gid}")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/manifest+json")
+        self.send_header("Cache-Control", "private, no-cache")
+        self.end_headers()
+        self.wfile.write(json.dumps(manifest).encode("utf-8"))
 
     def respond(self, code, content):
         self.send_response(code)

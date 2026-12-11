@@ -135,6 +135,10 @@ td:nth-child(3),th:nth-child(3){max-width:300px;white-space:normal;word-break:br
 .nav .nav-title{display:flex;flex-direction:column}
 .nav .group-id{font-size:.75rem;color:#888;font-weight:normal}
 .nav .links{margin-left:auto;display:flex;gap:1rem}
+.home{max-width:34rem;margin:clamp(2rem,10vh,6rem) auto;padding:clamp(1.25rem,5vw,2.5rem)}
+.home img{display:block;margin-bottom:1rem}
+.home p{line-height:1.5;margin-bottom:1rem}
+.home form{margin:0}
 .landing{margin:0 -1rem}
 @media(min-width:700px){.landing{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:0}.landing .log{grid-column:1/3};input[type=date],input[type=time]{padding:0 4px;}}
 select{height:33px;}
@@ -145,7 +149,8 @@ def html(title, body, group_id=None):
     nav = ""
     if group_id:
         nav = f'<div class="nav"><div class="nav-title"><h1>{title}</h1><small class="group-id">{group_id}</small></div><div class="links"><a href="/{group_id}">Expenses</a> <a href="/{group_id}/settings">Settings</a></div></div>'
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="view-transition" content="same-origin"><link rel="icon" type="image/png" href="/favicon.png"><title>{title} - {group_id}</title><style>{CSS}</style></head><body>{nav}{body}</body></html>"""
+    page_title = f"{title} - {group_id}" if group_id else title
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="view-transition" content="same-origin"><link rel="icon" type="image/png" href="/favicon.png"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#fafafa"><title>{page_title}</title><style>{CSS}</style></head><body>{nav}{body}</body></html>"""
 
 
 def escape(s):
@@ -164,10 +169,19 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         if path == "/favicon.png":
-            return self.serve_favicon()
+            return self.serve_static("favicon.png", "image/png")
+
+        if path == "/manifest.webmanifest":
+            return self.serve_static("manifest.webmanifest", "application/manifest+json")
+
+        if path == "/":
+            return self.home()
 
         if path == "/new":
-            return self.new_group()
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.end_headers()
+            return
 
         m = re.match(r"^/([a-z0-9]+)$", path)
         if m:
@@ -177,16 +191,16 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.settings(m.group(1))
 
-        self.send_response(302)
-        self.send_header("Location", "/new")
-        self.end_headers()
+        self.send_error(404)
 
     def do_POST(self):
+        path = urlparse(self.path).path.rstrip("/")
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length).decode()
-        data = parse_qs(body)
+        if path == "/new":
+            return self.new_group()
 
-        path = urlparse(self.path).path.rstrip("/")
+        data = parse_qs(body)
 
         m = re.match(r"^/([a-z0-9]+)/add$", path)
         if m:
@@ -203,13 +217,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(400)
         self.end_headers()
 
-    def serve_favicon(self):
-        fpath = os.path.join(os.path.dirname(__file__), "favicon.png")
+    def serve_static(self, filename, content_type):
+        fpath = os.path.join(os.path.dirname(__file__), filename)
         try:
             with open(fpath, "rb") as f:
                 data = f.read()
             self.send_response(200)
-            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "public, max-age=86400")
             self.end_headers()
             self.wfile.write(data)
@@ -223,13 +237,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content.encode())
 
+    def home(self):
+        body = """<main class="section home">
+        <img src="/favicon.png" alt="" width="64" height="64">
+        <h1>Expense Tracker</h1>
+        <p>Track shared expenses, split costs, and see who owes what.</p>
+        <p>Start a group or use your existing group’s share link to return to it.</p>
+        <form method="post" action="/new"><button type="submit">Create new group</button></form>
+        </main>"""
+        self.respond(200, html("Expense Tracker", body))
+
     def new_group(self):
         gid = gen_id()
         conn = get_db()
         conn.execute("INSERT INTO groups(id) VALUES(?)", (gid,))
         conn.commit()
         conn.close()
-        self.send_response(302)
+        self.send_response(303)
         self.send_header("Location", f"/{gid}/settings")
         self.end_headers()
 
@@ -393,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
         <button>Add</button></form></div>
         <div class="section"><h2>Share Link</h2><p>Anyone with this link can view, add and delete expenses in this group:</p>
         <a href="{BASE_URL}/{gid}" style="display:block;margin:.5rem 0">{BASE_URL}/{gid}</a></div>
-        <div class="section"><h2>New Group</h2><p>Start a separate expense group with its own members and history.</p><a href="/new" style="display:block;margin:.5rem 0">Create new group</a></div>"""
+        <div class="section"><h2>New Group</h2><p>Start a separate expense group with its own members and history.</p><form method="post" action="/new"><button type="submit">Create new group</button></form></div>"""
         self.respond(200, html("Settings", body, gid))
 
     def add_expense(self, gid, data):
@@ -471,5 +495,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     init_db()
     print(f"Running on http://{HOST}:{PORT}")
-    print(f"Visit http://{HOST}:{PORT}/new to create a group")
+    print(f"Visit http://{HOST}:{PORT}/ to create a group")
     HTTPServer((HOST, PORT), Handler).serve_forever()
